@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+
+set -u
+
+usage() {
+  echo "Usage: $0 <file.md>|-" >&2
+  exit 2
+}
+
+if ! command -v mmdc >/dev/null 2>&1; then
+  echo "Error: mmdc (Mermaid CLI) not found in PATH." >&2
+  echo "Install with: npm install -g @mermaid-js/mermaid-cli --prefix \"\$HOME/.local\"" >&2
+  exit 1
+fi
+
+if [ "$#" -gt 1 ]; then
+  usage
+fi
+
+input="${1:-}"
+content=""
+
+if [ "$#" -eq 0 ] || [ "$input" = "-" ]; then
+  content="$(cat)"
+else
+  if [ ! -f "$input" ]; then
+    echo "Error: file not found: $input" >&2
+    exit 1
+  fi
+  content="$(cat "$input")"
+fi
+
+tmpdir="$(mktemp -d 2>/dev/null || mktemp -d -t mermaid-md-lint)"
+trap 'rm -rf "$tmpdir"' EXIT
+
+awk -v tmp="$tmpdir" '
+  BEGIN { in_block=0; block=""; block_num=0; }
+  /^```[ \t]*mermaid/ {
+    in_block=1;
+    block="";
+    next;
+  }
+  /^```[ \t]*$/ && in_block==1 {
+    in_block=0;
+    block_num++;
+    filename = sprintf("%s/block_%03d.mmd", tmp, block_num);
+    print block > filename;
+    close(filename);
+    next;
+  }
+  {
+    if (in_block==1) {
+      block = block $0 "\n";
+    }
+  }
+' <<< "$content"
+
+shopt -s nullglob 2>/dev/null || true
+
+blocks=( "$tmpdir"/block_*.mmd )
+if [ "${#blocks[@]}" -eq 0 ]; then
+  echo "No Mermaid code blocks found."
+  exit 0
+fi
+
+exit_code=0
+index=0
+
+for f in "${blocks[@]}"; do
+  index=$((index+1))
+  if ! output="$(mmdc -i "$f" -o "$tmpdir/out_$index.svg" 2>&1)"; then
+    echo "Mermaid block #$index failed:" >&2
+    echo "$output" >&2
+    echo >&2
+    exit_code=1
+  fi
+done
+
+if [ "$exit_code" -eq 0 ]; then
+  echo "All Mermaid code blocks OK (${#blocks[@]} found)."
+fi
+
+exit "$exit_code"
